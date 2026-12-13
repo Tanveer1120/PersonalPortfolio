@@ -56,6 +56,7 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
   });
 
   const [isSavingOnline, setIsSavingOnline] = useState(false);
+  const [onlineSyncError, setOnlineSyncError] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showConfirmReset, setShowConfirmReset] = useState(false);
 
@@ -66,6 +67,7 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
     const autoSyncToDatabase = async () => {
       if (!publishedInfo?.slug) return;
       setIsSavingOnline(true);
+      setOnlineSyncError(false);
 
       try {
         const slug = publishedInfo.slug;
@@ -73,7 +75,7 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
         const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
         const publicUrl = `${currentOrigin}/portfolio/${slug}`;
 
-        await api.publishPortfolio({
+        const res = await api.publishPortfolio({
           slug,
           title: `${portfolioData.personal?.fullName || 'Personal'} Portfolio`,
           data: portfolioData,
@@ -82,6 +84,9 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
         });
 
         if (!isCancelled) {
+          if (res?.syncedOnline === false) {
+            setOnlineSyncError(true);
+          }
           const updatedInfo = {
             slug,
             ownerToken,
@@ -93,6 +98,9 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
         }
       } catch (err) {
         console.error('Automatic background sync failed:', err);
+        if (!isCancelled) {
+          setOnlineSyncError(true);
+        }
       } finally {
         if (!isCancelled) {
           setIsSavingOnline(false);
@@ -136,10 +144,12 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
       } else {
         const textArea = document.createElement('textarea');
         textArea.value = linkToCopy;
+        textArea.readOnly = true;
         textArea.style.position = 'fixed';
         textArea.style.left = '-9999px';
         document.body.appendChild(textArea);
         textArea.select();
+        textArea.setSelectionRange(0, 999999);
         document.execCommand('copy');
         document.body.removeChild(textArea);
       }
@@ -162,7 +172,7 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
   return (
     <div className="min-h-screen bg-slate-100/70 pb-20">
       {/* Top Floating Control Toolbar */}
-      <section className="bg-white border-b border-borderLight sticky top-16 z-30 shadow-xs">
+      <section className="bg-white border-b border-borderLight sm:sticky sm:top-16 z-30 shadow-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             {/* Template Selector buttons */}
@@ -257,15 +267,15 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <div className="flex-grow flex items-center px-4 py-2.5 rounded-xl bg-slate-50 border border-borderLight text-xs font-mono text-navy-900 select-all truncate">
+            <div className="flex-grow flex items-center px-3 sm:px-4 py-2.5 rounded-xl bg-slate-50 border border-borderLight text-xs font-mono text-navy-900 select-all truncate">
               {publishedInfo?.url || `${window.location.origin}/portfolio/${publishedInfo?.slug}`}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleCopyLink}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-borderLight bg-white text-xs font-semibold text-navy-900 hover:bg-slate-50 transition-colors shadow-2xs"
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-borderLight bg-white text-xs font-semibold text-navy-900 hover:bg-slate-50 transition-colors shadow-2xs"
               >
                 {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4 text-accent" />}
                 <span>{copied ? 'Copied Link!' : 'Copy Link'}</span>
@@ -275,7 +285,7 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
                 href={`https://api.whatsapp.com/send?text=${shareText}`}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition-colors shadow-2xs"
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition-colors shadow-2xs"
               >
                 <span>WhatsApp</span>
               </a>
@@ -284,12 +294,17 @@ export default function PreviewPortfolioPage({ portfolioData, setPortfolioData }
                 href={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(publishedInfo?.url || '')}`}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0A66C2] text-white text-xs font-semibold hover:bg-[#004182] transition-colors shadow-2xs"
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0A66C2] text-white text-xs font-semibold hover:bg-[#004182] transition-colors shadow-2xs"
               >
                 <span>LinkedIn</span>
               </a>
             </div>
           </div>
+          {onlineSyncError && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              Note: Online database sync failed. Your portfolio is saved in this browser, but sharing this link on mobile or other devices requires the backend database to be connected.
+            </p>
+          )}
         </div>
       </div>
 

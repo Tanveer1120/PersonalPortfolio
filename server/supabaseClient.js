@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -10,36 +11,52 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-const supabaseKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+const supabaseKey =
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY;
 
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseKey && !supabaseUrl.includes('your-project'));
+export const isSupabaseConfigured = Boolean(
+  supabaseUrl && supabaseKey && !supabaseUrl.includes('your-project')
+);
 
 export const supabase = isSupabaseConfigured ? createClient(supabaseUrl, supabaseKey) : null;
 
-// Persistent local storage file fallback for environments where Supabase keys are not set yet
-const DATA_DIR = path.join(__dirname, 'data');
+// Serverless environments (Vercel / AWS Lambda) have a read-only deployment filesystem;
+// use os.tmpdir() there and never perform synchronous fs writes at module load time.
+const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = isServerless
+  ? path.join(os.tmpdir(), 'personal-portfolio-data')
+  : path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'portfolios.json');
+const BUNDLED_DATA_FILE = path.join(__dirname, 'data', 'portfolios.json');
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-if (!fs.existsSync(DATA_FILE)) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify({}, null, 2));
-}
+// In-memory fallback store if filesystem writes fail
+const memoryStore = {};
 
 const readLocalData = () => {
   try {
-    return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-  } catch {
-    return {};
+    if (fs.existsSync(DATA_FILE)) {
+      return { ...memoryStore, ...JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) };
+    }
+    if (isServerless && fs.existsSync(BUNDLED_DATA_FILE)) {
+      return { ...memoryStore, ...JSON.parse(fs.readFileSync(BUNDLED_DATA_FILE, 'utf8')) };
+    }
+  } catch (err) {
+    console.warn('Local data read warning:', err.message);
   }
+  return { ...memoryStore };
 };
 
 const writeLocalData = (data) => {
+  Object.assign(memoryStore, data);
   try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
     fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
   } catch (err) {
-    console.error('Failed to write local database file:', err);
+    console.warn('Failed to write local database file (using memory fallback):', err.message);
   }
 };
 
@@ -58,11 +75,12 @@ export const db = {
       if (error) {
         if (error.code === 'PGRST116') return null;
         console.error('Supabase query error:', error);
+        throw error;
       }
       return data;
     }
 
-    // Persistent JSON Store
+    // Persistent JSON / tmp / memory Store
     const all = readLocalData();
     const item = all[cleanSlug] || all[slug];
     if (item && item.is_published !== false) {
@@ -105,7 +123,7 @@ export const db = {
       return data;
     }
 
-    // Persistent JSON Store
+    // Persistent JSON / tmp / memory Store
     const all = readLocalData();
     const existing = all[cleanSlug] || {};
     const updated = {
@@ -121,11 +139,12 @@ export const db = {
   },
 
   async unpublish(slug, ownerToken) {
+    const cleanSlug = (slug || '').toLowerCase().trim();
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase
         .from('portfolios')
         .update({ is_published: false, updated_at: new Date().toISOString() })
-        .eq('slug', slug)
+        .eq('slug', cleanSlug)
         .eq('owner_token', ownerToken)
         .select()
         .single();
@@ -134,32 +153,33 @@ export const db = {
     }
 
     const all = readLocalData();
-    if (all[slug] && all[slug].owner_token === ownerToken) {
-      all[slug].is_published = false;
-      all[slug].updated_at = new Date().toISOString();
+    if (all[cleanSlug] && all[cleanSlug].owner_token === ownerToken) {
+      all[cleanSlug].is_published = false;
+      all[cleanSlug].updated_at = new Date().toISOString();
       writeLocalData(all);
-      return all[slug];
+      return all[cleanSlug];
     }
     throw new Error('Portfolio not found or unauthorized token');
   },
 
   async delete(slug, ownerToken) {
+    const cleanSlug = (slug || '').toLowerCase().trim();
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase
         .from('portfolios')
         .delete()
-        .eq('slug', slug)
+        .eq('slug', cleanSlug)
         .eq('owner_token', ownerToken);
       if (error) throw error;
       return true;
     }
 
     const all = readLocalData();
-    if (all[slug] && all[slug].owner_token === ownerToken) {
-      delete all[slug];
+    if (all[cleanSlug] && all[cleanSlug].owner_token === ownerToken) {
+      delete all[cleanSlug];
       writeLocalData(all);
       return true;
     }
     throw new Error('Portfolio not found or unauthorized token');
-  }
+  },
 };
